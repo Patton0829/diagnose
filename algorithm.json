@@ -1,0 +1,8 @@
+{
+  "name": "diagnose",
+  "displayName": "转辙机故障诊断",
+  "version": "1.0.0",
+  "type": "python",
+  "entry": "train.py",
+  "description": "使用茂名 8 类小波图像训练双向注意力 CNN，默认 100 轮。"
+}
