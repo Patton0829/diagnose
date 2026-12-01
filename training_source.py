@@ -5,18 +5,19 @@ import ast
 import json
 from pathlib import Path
 
+from artifacts import append_log, load_labels, publish_model
+
 ROOT = Path(__file__).resolve().parent
 SCRIPTS = {"attention": '对应大论文第三章/双向注意力机制.py'}
 
 
 class PortableSource(ast.NodeTransformer):
     """Adapt paths, class count and run parameters; preserve learning formulas."""
-    def __init__(self, paths, classes, epochs, checkpoint, output, method):
+    def __init__(self, paths, classes, epochs, checkpoint, method):
         self.paths = paths
         self.classes = classes
         self.epochs = epochs
         self.checkpoint = checkpoint
-        self.output = output
         self.method = method
 
     def visit_Assign(self, node):
@@ -53,6 +54,13 @@ class PortableSource(ast.NodeTransformer):
                                 ))
         return node
 
+    def visit_Expr(self, node):
+        call = node.value
+        if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute):
+            if isinstance(call.func.value, ast.Name) and call.func.value.id == "model" and call.func.attr == "save":
+                return None  # The runner publishes the model and its metadata together.
+        return self.generic_visit(node)
+
     def visit_Call(self, node):
         node = self.generic_visit(node)
         name = (
@@ -73,10 +81,6 @@ class PortableSource(ast.NodeTransformer):
                 node.args = []; node.keywords = []
         if name == "load_model" and node.args and self.checkpoint:
             node.args[0] = ast.Constant(str(self.checkpoint))
-        if name == "save" and node.args and isinstance(node.args[0], ast.Constant):
-            old = str(node.args[0].value)
-            if old.endswith((".h5", ".keras")):
-                node.args[0] = ast.Constant(str(self.output / Path(old).name))
         if name == "flow_from_directory" and isinstance(node.func, ast.Attribute):
             node.args.insert(0, node.func.value)
             node.func = ast.Name(id="_flow_directory", ctx=ast.Load())
@@ -93,7 +97,17 @@ class PortableSource(ast.NodeTransformer):
         return node
 
 
-def run_source(method, classes, source, target, output, args, checkpoint=None):
+def attention_custom_objects():
+    path = ROOT / "original" / SCRIPTS["attention"]
+    tree = ast.parse(path.read_text(encoding="utf-8-sig"), filename=str(path))
+    tree.body = [node for node in tree.body if isinstance(node, (ast.Import, ast.ImportFrom, ast.ClassDef))]
+    tree = ast.fix_missing_locations(PortableSource({}, [], None, None, "attention").visit(tree))
+    namespace = {"__name__": "original_attention_layers"}
+    exec(compile(tree, str(path), "exec"), namespace)
+    return {"BidirectionalAttention": namespace["BidirectionalAttention"]}
+
+
+def run_source(method, classes, source, target, output, args, artifacts, checkpoint=None):
     import numpy as np
     import tensorflow as tf
     from sklearn.metrics import (
@@ -111,7 +125,7 @@ def run_source(method, classes, source, target, output, args, checkpoint=None):
     }
     raw = ROOT / "original" / SCRIPTS[method]
     transformer = PortableSource(
-        paths, classes, args.epochs, checkpoint, output, method
+        paths, classes, args.epochs, checkpoint, method
     )
     tree = ast.fix_missing_locations(transformer.visit(
         ast.parse(raw.read_text(encoding="utf-8-sig"), filename=str(raw))
@@ -138,6 +152,9 @@ def run_source(method, classes, source, target, output, args, checkpoint=None):
                 pending = output / f".{filename}.tmp"
                 pending.write_text(json.dumps(curve, allow_nan=False) + "\n", encoding="utf-8")
                 pending.replace(output / filename)
+            append_log(output, f"Epoch {epoch + 1}/{args.epochs} - loss: {logs['loss']:.4f}"
+                       f" - accuracy: {logs['accuracy']:.4f} - val_loss: {logs['val_loss']:.4f}"
+                       f" - val_accuracy: {logs['val_accuracy']:.4f}")
 
     def logged_fit(model, *fit_args, **fit_kwargs):
         stage["fit_index"] += 1
@@ -178,11 +195,8 @@ def run_source(method, classes, source, target, output, args, checkpoint=None):
             )
         return None
     model = namespace["model"]
-    model.save(output / "model.h5")
-    (output / "class_indices.json").write_text(
-        json.dumps({name: index for index, name in enumerate(classes)},
-                   ensure_ascii=False, indent=2), encoding="utf-8"
-    )
+    labels = load_labels(source.parent / f"{source.name}_labels.json")
+    publish_model(artifacts, "diagnose", classes, labels, model.save)
     candidates = (
         "validation_generator_target", "target_val_gen",
         "validation_target_generator", "validation_generator",
@@ -193,5 +207,4 @@ def run_source(method, classes, source, target, output, args, checkpoint=None):
     )
     if validation is not None:
         from results import export_predictions
-        export_predictions(model, validation, classes, output)
-    return output / "model.h5"
+        export_predictions(model, validation, classes, labels, artifacts)

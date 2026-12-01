@@ -3,8 +3,8 @@ import argparse
 import json
 import os
 from pathlib import Path
-from tempfile import mkdtemp
 
+from artifacts import append_log, output_directory, output_lock, staged_artifacts, start_training_output
 from training_source import ROOT, run_source
 
 
@@ -28,26 +28,22 @@ def main():
     tf.keras.utils.set_random_seed(args.seed)
     images = ROOT / 'data' / 'images' / 'maoming'
     classes = sorted(folder.name for folder in images.iterdir() if folder.is_dir())
-    if args.output is None:
-        output_root = ROOT / 'outputs'
-        output_root.mkdir(exist_ok=True)
-        output = Path(mkdtemp(prefix='maoming-', dir=output_root))
-    else:
-        output = args.output.resolve()
-        output.mkdir(parents=True, exist_ok=True)
-    try:
-        (output / 'training.jsonl').touch(exist_ok=False)
-    except FileExistsError:
-        parser.error(f'output already contains a training run: {output}')
-
-    config = {'method': 'attention', 'domain': 'maoming', 'classes': classes,
-              'epochs': args.epochs, 'batch_size': args.batch_size, 'seed': args.seed}
-    (output / 'run_config.json').write_text(
-        json.dumps(config, ensure_ascii=False, indent=2) + '\n', encoding='utf-8'
-    )
-    print(f'[run] attention; epochs={args.epochs}; output={output}', flush=True)
-    run_source('attention', classes, images, images, output, args)
-    print(f'[done] {output}', flush=True)
+    output = output_directory(args.output)
+    with output_lock(output):
+        start_training_output(output)
+        config = {'method': 'attention', 'domain': 'maoming', 'classes': classes,
+                  'epochs': args.epochs, 'batch_size': args.batch_size, 'seed': args.seed}
+        (output / 'run_config.json').write_text(
+            json.dumps(config, ensure_ascii=False, indent=2) + '\n', encoding='utf-8'
+        )
+        start = f'[run] diagnose; attention; epochs={args.epochs}; output={output}'
+        append_log(output, start)
+        print(start, flush=True)
+        with staged_artifacts(output, 'model', 'diagnosis') as staged:
+            run_source('attention', classes, images, images, output, args, staged)
+        done = f'[done] {output}'
+        append_log(output, done)
+        print(done, flush=True)
 
 
 if __name__ == '__main__':
