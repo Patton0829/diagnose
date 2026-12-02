@@ -23,18 +23,18 @@ def load_validation(classes):
     return directory, paths, maoming_records(directory, paths)
 
 
-def predict(model_path, pixels):
+def load_predictor(model_path):
     import tensorflow as tf
 
     tf.config.threading.set_intra_op_parallelism_threads(2)
     tf.config.threading.set_inter_op_parallelism_threads(2)
     model = tf.keras.models.load_model(model_path, custom_objects=attention_custom_objects(), compile=False)
-    return predict_images(model, pixels)
+    return lambda pixels: predict_images(model, pixels)
 
 
 if __name__ == "__main__":
     os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "2")
     run_prediction(
-        "diagnose", IMAGE_SIZE, predict, load_validation,
+        "diagnose", IMAGE_SIZE, load_predictor, load_validation,
         color="RGB", resample=Image.Resampling.NEAREST,
     )
